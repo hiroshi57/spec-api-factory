@@ -1,0 +1,32 @@
+# ドメイン定義（人が書く）: テーブルと列。db/schema.sql はここから生成される。
+# 型: int / decimal / text / date / bool
+# 列の制約（min / max / max_length / enum / precision・scale）は、入力の検査（422）とテスト用データに使われる。
+name: ads
+tables:
+  clients:
+    description: 広告主（クライアント）
+    primary_key: [id]
+    unique: [[client_code]]
+    columns:
+      id:          {type: int, generated: true, description: クライアントID（自動採番）}
+      client_code: {type: text, max_length: 20, description: 社内のクライアントコード（重複不可）}
+      client_name: {type: text, max_length: 100, description: クライアント名}
+      industry:    {type: text, nullable: true, max_length: 50, description: 業種}
+      is_active:   {type: bool, description: 稼働中か}
+      version:     {type: int, min: 1, description: 楽観ロックの版（更新のたびに +1）}
+
+  ad_daily_stats:
+    description: 媒体×キャンペーン×日の広告実績
+    primary_key: [id]
+    columns:
+      id:            {type: int, description: 実績ID}
+      client_id:     {type: int, references: clients.id, description: クライアントID}
+      stat_date:     {type: date, description: 日付}
+      media:         {type: text, enum: [google, yahoo, meta, line, tiktok], description: 媒体}
+      campaign_name: {type: text, max_length: 200, description: キャンペーン名}
+      impressions:   {type: int, min: 0, description: 表示回数}
+      clicks:        {type: int, min: 0, description: クリック数}
+      cost:          {type: decimal, precision: 14, scale: 2, min: 0, description: 広告費（円）}
+      conversions:   {type: int, min: 0, description: CV数}
+      revenue:       {type: decimal, precision: 14, scale: 2, min: 0, nullable: true, description: 売上（円・未計測は null）}
+      is_deleted:    {type: bool, description: 削除済みか}

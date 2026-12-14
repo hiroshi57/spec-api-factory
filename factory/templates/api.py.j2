@@ -1,0 +1,105 @@
+# 自動生成ファイル。手で直さないでください（直すときは設計書を変えて再生成）。
+# 設計書: {{ spec_path }}
+# 種類: {{ spec.kind }}
+from __future__ import annotations
+
+import datetime
+import decimal
+from typing import Annotated, Any, Literal, Optional
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict, Field, Strict
+
+from app.runtime import auth, conv, db
+from app.runtime.apierr import ApiError
+{%- for n, fn, args in computes %}
+from app.compute.{{ fn }} import {{ fn }}
+{%- endfor %}
+
+NAME = {{ spec.name | tojson }}
+KIND = {{ spec.kind | tojson }}
+
+SQL = """
+{{ sql }}
+"""
+
+# 出力フィールドの型（JSON にするときの変換に使う）
+OUT_TYPES: dict[str, tuple[str, int]] = {
+{%- for f, c in out_fields.items() %}
+    {{ f | tojson }}: ({{ c.type | tojson }}, {{ c.scale }}),
+{%- endfor %}
+}
+
+
+class Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+{%- for p in params %}
+    {{ p.name }}: {{ p.annotation }}{{ p.default }}
+{%- endfor %}
+{%- if spec.kind == "list" %}
+    page: Annotated[int, Strict(), Field(ge=1, le=100000, description="1 から始まるページ番号")] = 1
+    page_size: Annotated[int, Strict(), Field(ge=1, le={{ spec.paging.max }})] = {{ spec.paging.default }}
+{%- endif %}
+{%- if not params and spec.kind != "list" %}
+    pass
+{%- endif %}
+
+{% if spec.kind != "sql" %}
+class Item(BaseModel):
+{%- for f, ann in item_fields %}
+    {{ f }}: {{ ann }}
+{%- endfor %}
+{% else %}
+Item = dict[str, Any]
+{% endif %}
+
+class Response(BaseModel):
+{%- if spec.kind == "get" %}
+    item: Item
+{%- else %}
+    items: list[Item]
+{%- endif %}
+{%- if spec.kind == "list" %}
+    next_page: Optional[int] = None
+{%- endif %}
+
+
+def _compute(row: dict[str, Any]) -> dict[str, Any]:
+{%- for n, fn, args in computes %}
+    row[{{ n | tojson }}] = {{ fn }}({% for a in args %}row[{{ a | tojson }}]{% if not loop.last %}, {% endif %}{% endfor %})
+{%- endfor %}
+    return row
+
+
+router = APIRouter()
+
+
+@router.post(
+    "/rpc/{{ spec.name }}",
+    response_model=Response,
+    summary={{ spec.summary | tojson }},
+    description={{ spec.background | tojson }},
+    tags=[{{ tag | tojson }}],
+    responses={401: {"description": "認証エラー"}, 422: {"description": "入力の誤り"}{% if spec.kind == "get" %}, 404: {"description": "見つからない"}{% endif %}},
+)
+def handle(req: Request, _: None = Depends(auth.require)) -> dict[str, Any]:
+    params: dict[str, Any] = req.model_dump()
+{%- if spec.kind == "list" %}
+    params["_limit"] = req.page_size + 1
+    params["_offset"] = (req.page - 1) * req.page_size
+    rows = db.fetch_all(SQL, params, NAME)
+    has_next = len(rows) > req.page_size
+    items = [conv.row_out(_compute(r), OUT_TYPES) for r in rows[: req.page_size]]
+    return {"items": items, "next_page": req.page + 1 if has_next else None}
+{%- elif spec.kind == "get" %}
+    rows = db.fetch_all(SQL, params, NAME)
+    if not rows:
+        raise ApiError(404, "NOT_FOUND", "見つかりません")
+    return {"item": conv.row_out(_compute(rows[0]), OUT_TYPES)}
+{%- elif spec.kind == "aggregate" %}
+    rows = db.fetch_all(SQL, params, NAME)
+    return {"items": [conv.row_out(_compute(r), OUT_TYPES) for r in rows]}
+{%- else %}
+    rows = db.fetch_all(SQL, params, NAME)
+    return {"items": [conv.row_out_any(r) for r in rows]}
+{%- endif %}

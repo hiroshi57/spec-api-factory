@@ -1,0 +1,44 @@
+name: DeleteClient
+summary: クライアントを削除する（実績が残っていれば消さない・楽観ロック）
+background: 誤って作ったクライアントを消す。広告実績から参照されていれば 409 IN_USE（実績が孤立しないように）。
+owner: レポート開発
+kind: delete
+source: clients
+lock: version
+
+params:
+  id:      {type: int, required: true, column: id}
+  version: {type: int, required: true, column: version}
+
+examples:
+  - name: 消える
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: a, is_active: true, version: 2}
+        - {id: 2, client_code: C2, client_name: b, is_active: true, version: 1}
+    input: {id: 1, version: 2}
+    expect: {ok: true}
+    expect_state:
+      clients:
+        - {id: 2, client_code: C2, client_name: b, is_active: true, version: 1}
+  - name: 実績があれば 409 IN_USE
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: a, is_active: true, version: 1}
+      ad_daily_stats:
+        - {id: 1, client_id: 1, stat_date: 2026-11-01, media: google, campaign_name: a}
+    input: {id: 1, version: 1}
+    expect_status: 409
+    expect: {error: {code: IN_USE}}
+  - name: 版が古ければ 409
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: a, is_active: true, version: 2}
+    input: {id: 1, version: 1}
+    expect_status: 409
+    expect: {error: {code: VERSION_CONFLICT}}
+  - name: 無ければ 404
+    data: {}
+    input: {id: 1, version: 1}
+    expect_status: 404
+    expect: {error: {code: NOT_FOUND}}

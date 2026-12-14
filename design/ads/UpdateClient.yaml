@@ -1,0 +1,59 @@
+name: UpdateClient
+summary: クライアントを更新する（送った項目だけ変える・楽観ロック）
+background: |
+  管理画面の編集。画面で読んだときの version を送り、その間にほかの人が更新していたら 409 で止める。
+  送らなかった項目はそのまま。業種は null を送ると空にできる。
+owner: レポート開発
+kind: update
+source: clients
+lock: version
+
+params:
+  id:          {type: int, required: true, column: id}
+  version:     {type: int, required: true, column: version, description: 読んだときの版}
+  client_code: {type: text, required: false, column: client_code}
+  client_name: {type: text, required: false, column: client_name}
+  industry:    {type: text, required: false, column: industry}
+  is_active:   {type: bool, required: false, column: is_active}
+
+output: [id, client_code, client_name, industry, is_active, version]
+
+examples:
+  - name: 送った項目だけ変わり、版が上がる
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: 旧名, industry: 小売, is_active: true, version: 3}
+    input: {id: 1, version: 3, client_name: 新名}
+    expect: {item: {id: 1, client_code: C1, client_name: 新名, industry: 小売, is_active: true, version: 4}}
+    expect_state:
+      clients:
+        - {id: 1, client_code: C1, client_name: 新名, industry: 小売, is_active: true, version: 4}
+  - name: null を送ると業種を空にできる
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: a, industry: 小売, is_active: true, version: 1}
+    input: {id: 1, version: 1, industry: null}
+    expect: {item: {id: 1, client_code: C1, client_name: a, industry: null, is_active: true, version: 2}}
+  - name: 版が古ければ 409（何も変わらない）
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: 旧名, is_active: true, version: 4}
+    input: {id: 1, version: 3, client_name: 上書き}
+    expect_status: 409
+    expect: {error: {code: VERSION_CONFLICT}}
+    expect_state:
+      clients:
+        - {id: 1, client_code: C1, client_name: 旧名, is_active: true, version: 4}
+  - name: 無ければ 404
+    data: {}
+    input: {id: 1, version: 1, client_name: a}
+    expect_status: 404
+    expect: {error: {code: NOT_FOUND}}
+  - name: ほかと同じコードにすると 409
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: a, is_active: true, version: 1}
+        - {id: 2, client_code: C2, client_name: b, is_active: true, version: 1}
+    input: {id: 2, version: 1, client_code: C1}
+    expect_status: 409
+    expect: {error: {code: DUPLICATE}}

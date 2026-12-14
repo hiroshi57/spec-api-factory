@@ -1,0 +1,42 @@
+# ② 設計書が main に入ったら、生成物の PR を自動で開く（同じ実行の中で検収もする）
+name: generate
+on:
+  push:
+    branches: [main]
+    paths: ["design/**", "domain/**", "factory/**"]
+permissions: {contents: write, pull-requests: write}
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    outputs:
+      branch: ${{ steps.pr.outputs.branch }}
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip}
+      - run: pip install -r requirements-dev.txt
+      - run: python -m factory generate
+      - id: diff
+        run: echo "changed=$([ -n "$(git status --porcelain app db docs)" ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+      - id: pr
+        if: steps.diff.outputs.changed == 'yes'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          B="factory/gen-${GITHUB_SHA::7}"
+          git config user.name "spec-api-factory[bot]"; git config user.email "bot@users.noreply.github.com"
+          git switch -c "$B"; git add app db docs; git commit -m "生成: ${GITHUB_SHA::7} の設計書から"
+          git push -u origin "$B"
+          python -m factory stats > .stats.txt
+          { echo "設計書 ${GITHUB_SHA::7} から生成したコードです。生成物は手で直さず、直すときは設計書を変えてください。";
+            echo "生成コードを1行ずつ読む必要はありません。下の API 一覧の差分と、検収の結果を見てください。";
+            echo; echo '```'; cat .stats.txt; echo '```';
+            echo; echo '### API 一覧の差分（docs/api-catalog.md）'; echo '```diff';
+            git diff HEAD~1 -- docs/api-catalog.md | tail -n +5 | head -300; echo '```'; } > .body.md
+          gh pr create --base main --head "$B" --title "生成: ${GITHUB_SHA::7}" --body-file .body.md
+          echo "branch=$B" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: generate
+    if: needs.generate.outputs.changed == 'yes'
+    uses: ./.github/workflows/verify.yml
+    with: {ref: "${{ needs.generate.outputs.branch }}", seeds: 1}

@@ -1,0 +1,48 @@
+name: SummarizeWeeklyStats
+summary: クライアントの週ごと（月曜はじまり）の表示・クリック・費用
+background: 週次の定例で推移のグラフに使う。週は月曜はじまりで、年をまたぐ週もそのまま1つの週。
+owner: レポート開発
+kind: aggregate
+source: ad_daily_stats
+
+params:
+  client_id: {type: int, required: true, filter: eq, column: client_id}
+  date_from: {type: date, required: true, filter: gte, column: stat_date}
+  date_to:   {type: date, required: true, filter: lte, column: stat_date}
+  media:     {type: text, required: false, filter: in, column: media, max_items: 5}
+
+fixed:
+  - {column: is_deleted, op: eq, value: false}
+
+buckets:
+  week: {column: stat_date, trunc: week, description: 週（その週の月曜日）}
+
+group_by: [week]
+
+measures:
+  impressions: {fn: sum, column: impressions}
+  clicks:      {fn: sum, column: clicks}
+  cost:        {fn: sum, column: cost}
+
+derived:
+  ctr: {ratio: [clicks, impressions], scale: 4}
+
+order:
+  - {field: week, dir: asc}
+
+examples:
+  - name: 年をまたぐ週は1つにまとまる
+    data:
+      ad_daily_stats:
+        - {id: 1, client_id: 10, stat_date: 2026-12-28, media: google, campaign_name: a, impressions: 100, clicks: 1, cost: "10.00"}
+        - {id: 2, client_id: 10, stat_date: 2027-01-03, media: google, campaign_name: a, impressions: 100, clicks: 3, cost: "30.00"}
+        - {id: 3, client_id: 10, stat_date: 2027-01-04, media: google, campaign_name: a, impressions: 0,   clicks: 0, cost: "5.00"}
+    input: {client_id: 10, date_from: 2026-12-01, date_to: 2027-01-31}
+    expect:
+      items:
+        - {week: 2026-12-28, impressions: 200, clicks: 4, cost: "40.00", ctr: "0.0200"}
+        - {week: 2027-01-04, impressions: 0,   clicks: 0, cost: "5.00",  ctr: null}
+  - name: 該当なし
+    data: {}
+    input: {client_id: 10, date_from: 2026-11-01, date_to: 2026-11-30}
+    expect: {items: []}

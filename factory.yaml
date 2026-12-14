@@ -1,0 +1,6 @@
+# 工場の設定
+review:
+  model: claude-opus-5-5     # 設計書の審査（強いモデル）
+  max_rounds: 3              # 連続でこの周を超えて通らなければ、新しい major は止めない（blocker は止める）
+implement:
+  model: claude-sonnet-5-5   # 計算関数の実装（合否はゲートと検収が決めるので、安いモデルでよい）

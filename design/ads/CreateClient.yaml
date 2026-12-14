@@ -1,0 +1,68 @@
+name: CreateClient
+summary: クライアントを登録する（同じ Idempotency-Key なら二重登録しない）
+background: |
+  営業管理から新規クライアントを登録する。通信が切れて再送されても1件だけ作られるよう、
+  Idempotency-Key ヘッダーを必須にする。クライアントコードが既にあれば 409。
+owner: レポート開発
+kind: create
+source: clients
+idempotent: true
+lock: version
+
+params:
+  client_code: {type: text, required: true, column: client_code}
+  client_name: {type: text, required: true, column: client_name}
+  industry:    {type: text, required: false, column: industry}
+  is_active:   {type: bool, required: true, column: is_active}
+
+output: [id, client_code, client_name, industry, is_active, version]
+
+examples:
+  - name: 登録すると ID が振られ、版は1から
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: 既存, is_active: true, version: 1}
+    headers: {Idempotency-Key: key-1}
+    input: {client_code: C2, client_name: 新規商事, industry: 小売, is_active: true}
+    expect_status: 201
+    expect: {item: {id: 2, client_code: C2, client_name: 新規商事, industry: 小売, is_active: true, version: 1}}
+    expect_state:
+      clients:
+        - {id: 1, client_code: C1, client_name: 既存, is_active: true, version: 1}
+        - {id: 2, client_code: C2, client_name: 新規商事, industry: 小売, is_active: true, version: 1}
+  - name: 同じキーで再送しても1件だけ・同じ答え。別の内容なら 422
+    data: {}
+    headers: {Idempotency-Key: key-1}
+    input: {client_code: C9, client_name: 再送商事, is_active: true}
+    expect_status: 201
+    expect: {item: {id: 1, client_code: C9, client_name: 再送商事, industry: null, is_active: true, version: 1}}
+    steps:
+      - name: 再送
+        headers: {Idempotency-Key: key-1}
+        input: {client_code: C9, client_name: 再送商事, is_active: true}
+        expect_status: 201
+        expect: {item: {id: 1, client_code: C9, client_name: 再送商事, industry: null, is_active: true, version: 1}}
+        expect_state:
+          clients:
+            - {id: 1, client_code: C9, client_name: 再送商事, is_active: true, version: 1}
+      - name: 同じキーで別の内容
+        headers: {Idempotency-Key: key-1}
+        input: {client_code: C8, client_name: 別, is_active: true}
+        expect_status: 422
+        expect: {error: {code: IDEMPOTENCY_KEY_REUSED}}
+  - name: コードが重複なら 409
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: 既存, is_active: true, version: 1}
+    headers: {Idempotency-Key: key-2}
+    input: {client_code: C1, client_name: 重複, is_active: true}
+    expect_status: 409
+    expect: {error: {code: DUPLICATE}}
+    expect_state:
+      clients:
+        - {id: 1, client_code: C1, client_name: 既存, is_active: true, version: 1}
+  - name: キーが無ければ 422
+    data: {}
+    input: {client_code: C1, client_name: a, is_active: true}
+    expect_status: 422
+    expect: {error: {code: IDEMPOTENCY_KEY_REQUIRED}}

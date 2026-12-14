@@ -1,0 +1,17 @@
+# 性能の目標（python -m factory perf）。書く人が分からなければ default のままでよい。
+# 運用中のメトリクス（/metrics の api_request_seconds）を見て、後から API ごとに直す。
+default:
+  p95_ms: 200
+  p99_ms: 500
+  no_seq_scan: true   # 大きな表を全部読む実行計画なら不合格
+
+# 例: 集計は少し遅くてよい
+SummarizeAdStatsByMedia:
+  p95_ms: 300
+  p99_ms: 800
+
+# 全クライアント×3か月分を JOIN して集計するので重い（20万行で p95 約 0.7 秒）。
+# 経営会議の月次資料用で、呼ばれる回数が少ないため目標を緩める。速くするなら集計済みの表を作る。
+SummarizeMonthlyCostByClient:
+  p95_ms: 1200
+  p99_ms: 2000

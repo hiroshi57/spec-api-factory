@@ -1,0 +1,6 @@
+# テーブル作成用（Cloud Run ジョブで1回動かす）
+FROM python:3.13-slim
+WORKDIR /srv
+RUN pip install --no-cache-dir "psycopg[binary]>=3.2"
+COPY db/schema.sql .
+CMD ["python", "-c", "import os,psycopg; c=psycopg.connect(os.environ['DATABASE_URL'],autocommit=True); c.execute(open('schema.sql',encoding='utf-8').read()); print('migrated')"]

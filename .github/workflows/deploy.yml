@@ -1,0 +1,51 @@
+# ④⑤ 検収を通った main を dev へ → 10分様子見 → 承認して本番へ
+# GitHub の environment「production」に必須の承認者を設定しておくこと。
+# 変数（vars）: GCP_PROJECT GCP_REGION AR_REPO SERVICE_PREFIX RUN_SA GCP_WIF_PROVIDER GCP_DEPLOY_SA
+name: deploy
+on:
+  workflow_run:
+    workflows: [verify]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions: {contents: read, id-token: write}
+concurrency: {group: deploy, cancel-in-progress: false}
+env:
+  GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+  GCP_REGION: ${{ vars.GCP_REGION }}
+  AR_REPO: ${{ vars.AR_REPO }}
+  SERVICE_PREFIX: ${{ vars.SERVICE_PREFIX }}
+  RUN_SA: ${{ vars.RUN_SA }}
+jobs:
+  dev:
+    if: vars.GCP_PROJECT != '' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    environment: dev
+    outputs: {url: "${{ steps.url.outputs.url }}"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ github.event.workflow_run.head_sha || github.sha }}"}
+      - uses: google-github-actions/auth@v2
+        with: {workload_identity_provider: "${{ vars.GCP_WIF_PROVIDER }}", service_account: "${{ vars.GCP_DEPLOY_SA }}"}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker ${{ vars.GCP_REGION }}-docker.pkg.dev --quiet
+      - run: ENV=dev scripts/deploy_cloudrun.sh   # 切り替え後の確認に失敗したら前の版へ自動で戻す
+        env: {SMOKE_TOKEN: "${{ secrets.SMOKE_TOKEN_DEV }}", CLOUDSQL_INSTANCE: "${{ vars.CLOUDSQL_INSTANCE_DEV }}"}
+      - id: url
+        run: echo "url=$(gcloud run services describe ${SERVICE_PREFIX}-dev --region $GCP_REGION --format 'value(status.url)')" >> "$GITHUB_OUTPUT"
+      - name: dev で10分様子見（healthz・readyz・5xx の割合）
+        run: scripts/soak.sh
+        env: {URL: "${{ steps.url.outputs.url }}", SMOKE_TOKEN: "${{ secrets.SMOKE_TOKEN_DEV }}"}
+  prod:
+    needs: dev
+    runs-on: ubuntu-latest
+    environment: production   # ここで人の承認を待つ
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ github.event.workflow_run.head_sha || github.sha }}"}
+      - uses: google-github-actions/auth@v2
+        with: {workload_identity_provider: "${{ vars.GCP_WIF_PROVIDER }}", service_account: "${{ vars.GCP_DEPLOY_SA }}"}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker ${{ vars.GCP_REGION }}-docker.pkg.dev --quiet
+      - run: ENV=prod scripts/deploy_cloudrun.sh   # 切り替え後の確認に失敗したら前の版へ自動で戻す
+        env: {SMOKE_TOKEN: "${{ secrets.SMOKE_TOKEN_PROD }}", CLOUDSQL_INSTANCE: "${{ vars.CLOUDSQL_INSTANCE_PROD }}"}

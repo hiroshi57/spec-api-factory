@@ -1,0 +1,52 @@
+name: ListActiveClients
+summary: 稼働中のクライアントを名前順で一覧にする
+background: レポート作成画面のクライアント選択に使う。業種で絞れ、名前の前方一致で探せる。
+owner: レポート開発
+kind: list
+source: clients
+
+params:
+  industry:    {type: text, required: false, filter: eq, column: industry}
+  name_prefix: {type: text, required: false, filter: prefix, column: client_name, description: クライアント名の先頭の文字（% や _ も文字として扱う）}
+
+fixed:
+  - {column: is_active, op: eq, value: true}
+
+output: [id, client_code, client_name, industry]
+
+order:
+  - {field: client_name, dir: asc}
+  - {field: id, dir: asc}
+
+paging: {default: 100, max: 1000}
+
+examples:
+  - name: 稼働中だけ、名前順、ページ送り
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: B社, industry: 小売, is_active: true}
+        - {id: 2, client_code: C2, client_name: A社, industry: 小売, is_active: true}
+        - {id: 3, client_code: C3, client_name: C社, industry: 金融, is_active: false}
+        - {id: 4, client_code: C4, client_name: D社, industry: 金融, is_active: true}
+    input: {page_size: 2}
+    expect:
+      items:
+        - {id: 2, client_code: C2, client_name: A社, industry: 小売}
+        - {id: 1, client_code: C1, client_name: B社, industry: 小売}
+      next_page: 2
+  - name: 前方一致。% は文字として扱う
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: 100%果汁, is_active: true}
+        - {id: 2, client_code: C2, client_name: 1000円, is_active: true}
+    input: {name_prefix: "100%"}
+    expect:
+      items:
+        - {id: 1, client_code: C1, client_name: 100%果汁, industry: null}
+      next_page: null
+  - name: 該当なし
+    data:
+      clients:
+        - {id: 1, client_code: C1, client_name: A社, industry: 小売, is_active: true}
+    input: {industry: 金融}
+    expect: {items: [], next_page: null}

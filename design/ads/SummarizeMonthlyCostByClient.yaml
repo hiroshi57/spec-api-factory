@@ -1,0 +1,71 @@
+name: SummarizeMonthlyCostByClient
+summary: 月ごと・クライアントごとの広告費と CV（クライアント名・業種つき）
+background: |
+  経営会議の月次資料用。以前は JOIN が要るので逃げ道（直接 SQL）で書いていたが、
+  lookup（多対一の付け足し）と buckets（月の区切り）で決まった形にできるようになった。
+owner: 経営企画
+kind: aggregate
+source: ad_daily_stats
+
+params:
+  date_from: {type: date, required: true, filter: gte, column: stat_date}
+  date_to:   {type: date, required: true, filter: lte, column: stat_date}
+  industry:  {type: text, required: false, filter: eq, column: industry, description: 業種で絞る}
+
+fixed:
+  - {column: is_deleted, op: eq, value: false}
+
+lookup:
+  client_name: {via: client_id, column: client_name}
+  industry:    {via: client_id, column: industry}
+
+buckets:
+  month: {column: stat_date, trunc: month, description: 月（その月の1日）}
+
+group_by: [month, client_id, client_name]
+
+measures:
+  cost:        {fn: sum, column: cost}
+  conversions: {fn: sum, column: conversions}
+
+derived:
+  cpa: {ratio: [cost, conversions], scale: 0}
+
+order:
+  - {field: month, dir: asc}
+  - {field: cost, dir: desc}
+  - {field: client_id, dir: asc}
+  - {field: client_name, dir: asc}
+
+examples:
+  - name: 月とクライアントごとに合計し、名前を付ける
+    data:
+      clients:
+        - {id: 10, client_code: C10, client_name: サンプル商事, industry: 小売, is_active: true}
+        - {id: 11, client_code: C11, client_name: テスト工業, industry: 製造, is_active: true}
+      ad_daily_stats:
+        - {id: 1, client_id: 10, stat_date: 2026-10-31, media: google, campaign_name: a, cost: "100.00", conversions: 1}
+        - {id: 2, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: a, cost: "200.00", conversions: 0}
+        - {id: 3, client_id: 10, stat_date: 2026-11-15, media: meta,   campaign_name: a, cost: "50.50",  conversions: 1}
+        - {id: 4, client_id: 11, stat_date: 2026-11-02, media: yahoo,  campaign_name: a, cost: "999.00", conversions: 0}
+    input: {date_from: 2026-10-01, date_to: 2026-11-30}
+    expect:
+      items:
+        - {month: 2026-10-01, client_id: 10, client_name: サンプル商事, cost: "100.00", conversions: 1, cpa: "100"}
+        - {month: 2026-11-01, client_id: 11, client_name: テスト工業,   cost: "999.00", conversions: 0, cpa: null}
+        - {month: 2026-11-01, client_id: 10, client_name: サンプル商事, cost: "250.50", conversions: 1, cpa: "251"}
+  - name: 業種で絞る（クライアントが無い実績は業種が null なので出ない）
+    data:
+      clients:
+        - {id: 10, client_code: C10, client_name: サンプル商事, industry: 小売, is_active: true}
+      ad_daily_stats:
+        - {id: 1, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: a, cost: "10.00"}
+        - {id: 2, client_id: 99, stat_date: 2026-11-01, media: google, campaign_name: a, cost: "20.00"}
+    input: {date_from: 2026-11-01, date_to: 2026-11-30, industry: 小売}
+    expect:
+      items:
+        - {month: 2026-11-01, client_id: 10, client_name: サンプル商事, cost: "10.00", conversions: 0, cpa: null}
+  - name: 該当なし
+    data: {}
+    input: {date_from: 2026-11-01, date_to: 2026-11-30}
+    expect: {items: []}

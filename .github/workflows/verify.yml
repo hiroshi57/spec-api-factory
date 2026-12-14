@@ -1,0 +1,46 @@
+# ③ 生成物の検収: 生成物が設計書どおりか（手直しなし）＋ 例・型・差分・変異テスト
+name: verify
+on:
+  pull_request:
+    paths: ["app/**", "db/**", "docs/**"]
+  push:
+    branches: [main]
+    paths: ["app/**", "db/**", "docs/**"]
+  schedule: [{cron: "0 18 1 * *"}]   # 毎月2日 03:00 JST に main を3シードで全部
+  workflow_call:
+    inputs:
+      ref: {type: string, required: true}
+      seeds: {type: number, default: 1}
+  workflow_dispatch:
+permissions: {contents: read, pull-requests: write}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_USER: app, POSTGRES_HOST_AUTH_METHOD: trust, POSTGRES_DB: factory}
+        ports: ["55432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      FACTORY_TEST_DATABASE_URL: postgresql://app@localhost:55432/factory
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ inputs.ref || github.ref }}"}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip}
+      - run: pip install -r requirements-dev.txt
+      - name: 生成物が設計書どおりか
+        run: python -m factory stale
+      - name: 検収
+        run: python -m factory verify --seeds ${{ inputs.seeds || (github.event_name == 'pull_request' && 1) || 3 }}
+      - name: 性能（main と毎月。10万行で p95・p99 と実行計画）
+        if: github.event_name != 'pull_request'
+        run: python -m factory perf --rows 100000 --requests 200
+      - name: 結果を PR にコメント
+        if: always() && github.event_name == 'pull_request'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh pr comment ${{ github.event.number }} --body-file .factory/verify-report.md || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: verify-report, path: ".factory/*.md"}

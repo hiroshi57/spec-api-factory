@@ -1,0 +1,7 @@
+.git
+.factory
+design
+domain
+factory
+tests
+**/__pycache__

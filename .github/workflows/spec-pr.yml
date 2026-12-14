@@ -1,0 +1,40 @@
+# ① 設計書の PR: 機械チェック → AI 審査 → 試しに生成して検収（結果を PR にコメント）
+name: spec-pr
+on:
+  pull_request:
+    paths: ["design/**", "domain/**", "factory/**"]
+permissions: {contents: read, pull-requests: write}
+jobs:
+  spec-review:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_USER: app, POSTGRES_HOST_AUTH_METHOD: trust, POSTGRES_DB: factory}
+        ports: ["55432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      FACTORY_TEST_DATABASE_URL: postgresql://app@localhost:55432/factory
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip}
+      - run: pip install -r requirements-dev.txt
+      - name: 工場そのもののテスト
+        run: python -m pytest -q tests
+      - name: 機械チェック
+        run: python -m factory check | tee .check.txt
+      - name: AI 審査（ANTHROPIC_API_KEY があるとき）
+        env: {ANTHROPIC_API_KEY: "${{ secrets.ANTHROPIC_API_KEY }}"}
+        run: python -m factory review --changed origin/${{ github.base_ref }}
+      - name: 試しに生成して検収
+        run: python -m factory generate && python -m factory verify --seeds 1
+      - name: 結果を PR にコメント
+        if: always()
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          { echo '## 設計書チェック'; echo '```'; cat .check.txt 2>/dev/null; echo '```';
+            cat .factory/review.md 2>/dev/null; cat .factory/verify-report.md 2>/dev/null; } > .comment.md
+          gh pr comment ${{ github.event.number }} --body-file .comment.md --edit-last || \
+          gh pr comment ${{ github.event.number }} --body-file .comment.md

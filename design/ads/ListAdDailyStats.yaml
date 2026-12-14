@@ -1,0 +1,61 @@
+name: ListAdDailyStats
+summary: クライアントの広告実績を日別・キャンペーン別に一覧で返す（クライアント名つき）
+background: 定例レポートの明細表に使う。削除済みの行は出さない。期間は両端を含む。
+owner: レポート開発
+kind: list
+source: ad_daily_stats
+
+params:
+  client_id: {type: int, required: true, filter: eq, column: client_id}
+  date_from: {type: date, required: true, filter: gte, column: stat_date, description: 開始日（この日を含む）}
+  date_to:   {type: date, required: true, filter: lte, column: stat_date, description: 終了日（この日を含む）}
+  media:     {type: text, required: false, filter: in, column: media, max_items: 5}
+  campaign_prefix: {type: text, required: false, filter: prefix, column: campaign_name, description: キャンペーン名の先頭}
+
+fixed:
+  - {column: is_deleted, op: eq, value: false}
+
+lookup:
+  client_name: {via: client_id, column: client_name, description: クライアント名（クライアントが無ければ null）}
+
+output: [stat_date, client_name, media, campaign_name, impressions, clicks, cost, conversions]
+
+order:
+  - {field: stat_date, dir: desc}
+  - {field: media, dir: asc}
+  - {field: id, dir: asc}
+
+paging: {default: 50, max: 500}
+
+examples:
+  - name: 期間と媒体で絞り、削除済みは出ない
+    data:
+      clients:
+        - {id: 10, client_code: C10, client_name: サンプル商事, is_active: true}
+      ad_daily_stats:
+        - {id: 1, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: 指名, impressions: 1000, clicks: 50, cost: "5000.00", conversions: 5}
+        - {id: 2, client_id: 10, stat_date: 2026-11-02, media: meta,   campaign_name: 認知, impressions: 3000, clicks: 30, cost: "3000.00", conversions: 1}
+        - {id: 3, client_id: 10, stat_date: 2026-11-02, media: google, campaign_name: 一般, impressions: 800,  clicks: 20, cost: "2400.50", conversions: 2}
+        - {id: 4, client_id: 10, stat_date: 2026-11-02, media: google, campaign_name: 削除, impressions: 1,    clicks: 1,  cost: "1.00",    conversions: 0, is_deleted: true}
+        - {id: 5, client_id: 11, stat_date: 2026-11-02, media: google, campaign_name: 他社, impressions: 9,    clicks: 9,  cost: "9.00",    conversions: 9}
+        - {id: 6, client_id: 10, stat_date: 2026-12-01, media: google, campaign_name: 期間外, impressions: 9, clicks: 9,  cost: "9.00",    conversions: 9}
+    input: {client_id: 10, date_from: 2026-11-01, date_to: 2026-11-30, media: [google]}
+    expect:
+      items:
+        - {stat_date: 2026-11-02, client_name: サンプル商事, media: google, campaign_name: 一般, impressions: 800,  clicks: 20, cost: "2400.50", conversions: 2}
+        - {stat_date: 2026-11-01, client_name: サンプル商事, media: google, campaign_name: 指名, impressions: 1000, clicks: 50, cost: "5000.00", conversions: 5}
+      next_page: null
+  - name: 期間の両端を含む・次のページあり
+    data:
+      ad_daily_stats:
+        - {id: 1, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: a}
+        - {id: 2, client_id: 10, stat_date: 2026-11-30, media: google, campaign_name: b}
+    input: {client_id: 10, date_from: 2026-11-01, date_to: 2026-11-30, page_size: 1}
+    expect:
+      items:
+        - {stat_date: 2026-11-30, client_name: null, media: google, campaign_name: b, impressions: 0, clicks: 0, cost: "0.00", conversions: 0}
+      next_page: 2
+  - name: 該当なし
+    data: {}
+    input: {client_id: 10, date_from: 2026-11-01, date_to: 2026-11-30}
+    expect: {items: [], next_page: null}

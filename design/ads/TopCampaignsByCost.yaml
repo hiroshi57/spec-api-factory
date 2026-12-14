@@ -1,0 +1,55 @@
+name: TopCampaignsByCost
+summary: 期間内で費用の多いキャンペーンの上位5件
+background: 定例レポートの「費用の多いキャンペーン TOP5」。同じ費用は同じ順位で、6位以降は出さない。
+owner: レポート開発
+kind: aggregate
+source: ad_daily_stats
+
+params:
+  client_id: {type: int, required: true, filter: eq, column: client_id}
+  date_from: {type: date, required: true, filter: gte, column: stat_date}
+  date_to:   {type: date, required: true, filter: lte, column: stat_date}
+
+fixed:
+  - {column: is_deleted, op: eq, value: false}
+
+group_by: [campaign_name]
+
+measures:
+  cost:   {fn: sum, column: cost}
+  media_count: {fn: count_distinct, column: media, description: 使った媒体の数}
+  first_day: {fn: min, column: stat_date, description: 期間内で最初に出稿した日}
+
+rank:
+  name: rank
+  by: [{field: cost, dir: desc}]
+
+order:
+  - {field: cost, dir: desc}
+  - {field: campaign_name, dir: asc}
+
+limit: 5
+
+examples:
+  - name: 上位5件で切る
+    data:
+      ad_daily_stats:
+        - {id: 1, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: a, cost: "60.00"}
+        - {id: 2, client_id: 10, stat_date: 2026-11-02, media: meta,   campaign_name: a, cost: "10.00"}
+        - {id: 3, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: b, cost: "50.00"}
+        - {id: 4, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: c, cost: "50.00"}
+        - {id: 5, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: d, cost: "30.00"}
+        - {id: 6, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: e, cost: "20.00"}
+        - {id: 7, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: f, cost: "10.00"}
+    input: {client_id: 10, date_from: 2026-11-01, date_to: 2026-11-30}
+    expect:
+      items:
+        - {campaign_name: a, cost: "70.00", media_count: 2, first_day: 2026-11-01, rank: 1}
+        - {campaign_name: b, cost: "50.00", media_count: 1, first_day: 2026-11-01, rank: 2}
+        - {campaign_name: c, cost: "50.00", media_count: 1, first_day: 2026-11-01, rank: 2}
+        - {campaign_name: d, cost: "30.00", media_count: 1, first_day: 2026-11-01, rank: 4}
+        - {campaign_name: e, cost: "20.00", media_count: 1, first_day: 2026-11-01, rank: 5}
+  - name: 該当なし
+    data: {}
+    input: {client_id: 10, date_from: 2026-11-01, date_to: 2026-11-30}
+    expect: {items: []}

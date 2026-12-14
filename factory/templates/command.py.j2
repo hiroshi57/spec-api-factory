@@ -1,0 +1,132 @@
+# 自動生成ファイル。手で直さないでください（直すときは設計書を変えて再生成）。
+# 設計書: {{ spec_path }}
+# 種類: {{ spec.kind }}（1つのトランザクションで実行する）
+from __future__ import annotations
+
+import datetime
+import decimal
+from typing import Annotated, Any, Literal, Optional
+
+from fastapi import APIRouter, Depends, Header
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, Strict
+
+from app.runtime import auth, conv, db, idem
+from app.runtime.apierr import ApiError
+
+NAME = {{ spec.name | tojson }}
+KIND = {{ spec.kind | tojson }}
+IDEMPOTENT = {{ spec.idempotent | pyrepr }}
+STATUS = {{ 201 if spec.kind == "create" else 200 }}
+{% for k, v in sqls.items() %}
+{{ k }} = """
+{{ v }}
+"""
+{% endfor %}
+OUT_TYPES: dict[str, tuple[str, int]] = {
+{%- for f, c in out_fields.items() %}
+    {{ f | tojson }}: ({{ c.type | tojson }}, {{ c.scale }}),
+{%- endfor %}
+}
+SETTABLE = {{ (settable if spec.kind == "update" else []) | pyrepr }}
+
+
+class Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+{%- for p in params %}
+    {{ p.name }}: {{ p.annotation }}{{ p.default }}
+{%- endfor %}
+
+{% if spec.output %}
+class Item(BaseModel):
+{%- for f, ann in item_fields %}
+    {{ f }}: {{ ann }}
+{%- endfor %}
+
+
+class Response(BaseModel):
+    item: Item
+{% else %}
+class Response(BaseModel):
+    ok: bool
+{% endif %}
+
+router = APIRouter()
+
+
+@router.post(
+    "/rpc/{{ spec.name }}",
+    response_model=Response,
+    status_code=STATUS,
+    summary={{ spec.summary | tojson }},
+    description={{ spec.background | tojson }},
+    tags=[{{ tag | tojson }}],
+    responses={
+        401: {"description": "認証エラー"},
+        422: {"description": "入力の誤り（VALIDATION / REFERENCE_NOT_FOUND{% if spec.idempotent %} / IDEMPOTENCY_KEY_REUSED{% endif %}）"},
+{%- if spec.kind != "create" %}
+        404: {"description": "見つからない（NOT_FOUND）"},
+{%- endif %}
+        409: {"description": "競合（{% if spec.lock %}VERSION_CONFLICT / {% endif %}{% if spec.kind == 'delete' %}IN_USE{% else %}DUPLICATE{% endif %}）"},
+    },
+)
+def handle(
+    req: Request,
+{%- if spec.idempotent %}
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key", max_length=200),
+{%- endif %}
+    _: None = Depends(auth.require),
+) -> Any:
+    params: dict[str, Any] = req.model_dump()
+{%- if spec.kind == "update" %}
+    for n in SETTABLE:  # 送られた項目だけ変える（送られなかった項目はそのまま）
+        params[f"_set_{n}"] = n in req.model_fields_set
+{%- endif %}
+{%- if spec.idempotent %}
+    if not idempotency_key:
+        raise ApiError(422, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key ヘッダーが必要です")
+{%- endif %}
+    with db.transaction(NAME) as cur:
+{%- if spec.idempotent %}
+        saved = idem.claim(cur, idempotency_key, NAME, req.model_dump(mode="json"))
+        if saved is not None:
+            return JSONResponse(saved[1], status_code=saved[0])
+{%- endif %}
+{%- for n, sqlname in ref_checks %}
+        if params[{{ n | tojson }}] is not None{% if spec.kind == "update" %} and params["_set_{{ n }}"]{% endif %}:
+            cur.execute({{ sqlname }}, params)
+            if cur.fetchone() is None:
+                raise ApiError(422, "REFERENCE_NOT_FOUND", "参照先がありません", field={{ n | tojson }})
+{%- endfor %}
+{%- if spec.kind == "create" %}
+        row = db.execute_one(cur, SQL_INSERT, params)
+{%- else %}
+        cur.execute(SQL_LOCK, params)
+        locked = cur.fetchone()
+        if locked is None:
+            raise ApiError(404, "NOT_FOUND", "見つかりません")
+{%- if lock_param %}
+        if locked["_v"] != params[{{ lock_param | tojson }}]:
+            raise ApiError(409, "VERSION_CONFLICT", "ほかの人が先に更新しました。読み直してください", field={{ lock_param | tojson }})
+{%- endif %}
+{%- endif %}
+{%- if spec.kind == "update" %}
+        row = db.execute_one(cur, SQL_UPDATE, params)
+{%- endif %}
+{%- if spec.kind == "delete" %}
+{%- for sqlname, tname in in_use %}
+        cur.execute({{ sqlname }}, params)
+        if cur.fetchone() is not None:
+            raise ApiError(409, "IN_USE", "{{ tname }} から参照されているので削除できません")
+{%- endfor %}
+        cur.execute(SQL_DELETE, params)
+        body: dict[str, Any] = {"ok": True}
+{%- elif spec.output %}
+        body = {"item": conv.row_json(row, OUT_TYPES)}
+{%- else %}
+        body = {"ok": True}
+{%- endif %}
+{%- if spec.idempotent %}
+        idem.save(cur, idempotency_key, STATUS, body)
+{%- endif %}
+    return JSONResponse(body, status_code=STATUS)

@@ -1,0 +1,26 @@
+name: GetClient
+summary: クライアントを1件返す。無ければ 404
+background: レポートの表紙にクライアント名を出す。更新画面では version を読んで、更新のときに送り返す。
+owner: レポート開発
+kind: get
+source: clients
+
+params:
+  id: {type: int, required: true, filter: eq, column: id}
+
+output: [id, client_code, client_name, industry, is_active, version]
+
+examples:
+  - name: ある
+    data:
+      clients:
+        - {id: 10, client_code: C010, client_name: サンプル商事, industry: 小売, is_active: true, version: 3}
+    input: {id: 10}
+    expect: {item: {id: 10, client_code: C010, client_name: サンプル商事, industry: 小売, is_active: true, version: 3}}
+  - name: 無い
+    data:
+      clients:
+        - {id: 10, client_code: C010, client_name: サンプル商事, is_active: true, version: 1}
+    input: {id: 99}
+    expect_status: 404
+    expect: {error: {code: NOT_FOUND}}

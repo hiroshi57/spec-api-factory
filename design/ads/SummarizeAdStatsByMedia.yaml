@@ -1,0 +1,85 @@
+name: SummarizeAdStatsByMedia
+summary: クライアントの期間内の広告実績を媒体ごとに合計し、CTR・CPA・ROAS・費用の順位・CPA の評価も返す
+background: 定例レポートの媒体別サマリー表に使う。分母が0のときの率は null。削除済みの行は数えない。
+owner: レポート開発
+kind: aggregate
+source: ad_daily_stats
+
+params:
+  client_id: {type: int, required: true, filter: eq, column: client_id}
+  date_from: {type: date, required: true, filter: gte, column: stat_date}
+  date_to:   {type: date, required: true, filter: lte, column: stat_date}
+
+fixed:
+  - {column: is_deleted, op: eq, value: false}
+
+group_by: [media]
+
+measures:
+  impressions: {fn: sum, column: impressions}
+  clicks:      {fn: sum, column: clicks}
+  cost:        {fn: sum, column: cost}
+  conversions: {fn: sum, column: conversions}
+  revenue:     {fn: sum, column: revenue, description: 売上の合計（全部未計測なら null）}
+  days:        {fn: count, description: 行数}
+  campaigns:   {fn: count_distinct, column: campaign_name, description: キャンペーンの数}
+
+derived:
+  ctr:  {ratio: [clicks, impressions], scale: 4, description: クリック率}
+  cpa:  {ratio: [cost, conversions], scale: 0, description: CV 1件あたりの費用（円）}
+  roas: {ratio: [revenue, cost], scale: 2, description: 費用1円あたりの売上}
+
+rank:
+  name: cost_rank
+  by: [{field: cost, dir: desc}]
+  description: 費用の多い順の順位（同じ額は同じ順位）
+
+computes:
+  cpa_band:
+    args: [cpa]
+    returns: text
+    description: CPA の評価
+    rule: |
+      CPA が null（CV が0）なら「計測なし」。
+      3000 円未満なら「良」、3000 円以上 10000 円未満なら「普通」、10000 円以上なら「要改善」。
+    examples:
+      - {args: [null], expect: 計測なし}
+      - {args: ["0"], expect: 良}
+      - {args: ["2999"], expect: 良}
+      - {args: ["3000"], expect: 普通}
+      - {args: ["9999"], expect: 普通}
+      - {args: ["10000"], expect: 要改善}
+
+order:
+  - {field: cost, dir: desc}
+  - {field: media, dir: asc}
+
+examples:
+  - name: 媒体ごとの合計と率。CV 0 の媒体は CPA が null
+    data:
+      ad_daily_stats:
+        - {id: 1, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: a, impressions: 1000, clicks: 50, cost: "5000.00", conversions: 5, revenue: "20000.00"}
+        - {id: 2, client_id: 10, stat_date: 2026-11-02, media: google, campaign_name: b, impressions: 1000, clicks: 30, cost: "3000.00", conversions: 3}
+        - {id: 3, client_id: 10, stat_date: 2026-11-02, media: meta,   campaign_name: a, impressions: 2000, clicks: 10, cost: "1000.00", conversions: 0}
+        - {id: 4, client_id: 10, stat_date: 2026-11-03, media: meta,   campaign_name: a, impressions: 5,    clicks: 5,  cost: "5.00",    conversions: 5, is_deleted: true}
+    input: {client_id: 10, date_from: 2026-11-01, date_to: 2026-11-30}
+    expect:
+      items:
+        - {media: google, impressions: 2000, clicks: 80, cost: "8000.00", conversions: 8, revenue: "20000.00", days: 2, campaigns: 2, ctr: "0.0400", cpa: "1000", roas: "2.50", cost_rank: 1, cpa_band: 良}
+        - {media: meta,   impressions: 2000, clicks: 10, cost: "1000.00", conversions: 0, revenue: null,       days: 1, campaigns: 1, ctr: "0.0050", cpa: null,   roas: null,   cost_rank: 2, cpa_band: 計測なし}
+  - name: 同じ費用は同じ順位
+    data:
+      ad_daily_stats:
+        - {id: 1, client_id: 10, stat_date: 2026-11-01, media: yahoo,  campaign_name: a, cost: "100.00", conversions: 1}
+        - {id: 2, client_id: 10, stat_date: 2026-11-01, media: google, campaign_name: a, cost: "100.00", conversions: 1}
+        - {id: 3, client_id: 10, stat_date: 2026-11-01, media: line,   campaign_name: a, cost: "50.00",  conversions: 0}
+    input: {client_id: 10, date_from: 2026-11-01, date_to: 2026-11-01}
+    expect:
+      items:
+        - {media: google, impressions: 0, clicks: 0, cost: "100.00", conversions: 1, revenue: null, days: 1, campaigns: 1, ctr: null, cpa: "100", roas: null, cost_rank: 1, cpa_band: 良}
+        - {media: yahoo,  impressions: 0, clicks: 0, cost: "100.00", conversions: 1, revenue: null, days: 1, campaigns: 1, ctr: null, cpa: "100", roas: null, cost_rank: 1, cpa_band: 良}
+        - {media: line,   impressions: 0, clicks: 0, cost: "50.00",  conversions: 0, revenue: null, days: 1, campaigns: 1, ctr: null, cpa: null,  roas: null, cost_rank: 3, cpa_band: 計測なし}
+  - name: 該当なし
+    data: {}
+    input: {client_id: 10, date_from: 2026-11-01, date_to: 2026-11-30}
+    expect: {items: []}
